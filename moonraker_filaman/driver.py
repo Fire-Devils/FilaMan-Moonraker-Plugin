@@ -885,6 +885,20 @@ class Driver(BaseDriver):
 
         return 0
 
+    def _has_uncounted_tray_system(self, objects: Any) -> bool:
+        """True if a tray system exists whose slots cannot be counted.
+
+        Either a QIDI-preset object is present, or the user named a slot-sensor
+        object explicitly (not autodetected).
+        """
+        qidi = next(
+            p for p in SLOT_SENSOR_PRESETS if p.get("match") == "multi_color_controller"
+        )
+        per_slot = bool(qidi.get("per_slot"))
+        if any(_name_matches(name, str(qidi["match"]), per_slot) for name in objects):
+            return True
+        return bool(self._slot_sensor_objects) and not self._slot_sensor_autodetected
+
     async def _discover_slots(self) -> list[dict[str, Any]]:
         if self._slot_targets:
             return self._build_initial_slots()
@@ -927,11 +941,16 @@ class Driver(BaseDriver):
         tray_count = max(afc_object_count, mmu_object_count)
         if tray_count == 0:
             tray_count = await self._discover_tray_count_from_config()
-        if tray_count == 0 and self._slot_count > 1:
+        if tray_count == 0 and self._slot_count > 1 and self._has_uncounted_tray_system(objects):
             # An AMS that exposes neither afc_stepper nor mmu_gate — a QIDI BOX,
             # for one — is invisible to every check above, leaving a multi-slot
             # printer with only a toolhead slot. Fall back to the configured
             # slot_count, which is what that key is for.
+            #
+            # Only when a tray system is really there (see
+            # _has_uncounted_tray_system): slot_count defaults to 4, so applying
+            # it unconditionally gave every printer without an AMS — a Snapmaker
+            # U1 with four toolheads, say — four phantom trays.
             #
             # Deliberately NOT derived from the slot sensor: a QIDI BOX reports
             # slot0..slot15 regardless of how many boxes are attached, so counting
