@@ -8,33 +8,76 @@
   "description": "Driver that sends spool assignments from FilaMan to Moonraker's filaman component. Supports toolhead assignment and optional macro-based tray targets.",
   "author": "FilaMan",
   "homepage": "https://www.filaman.app",
-  "dependencies": ["aiohttp>=3.9.0,<4"],
+  "dependencies": [
+    "aiohttp>=3.9.0,<4"
+  ],
   "config_schema": {
     "type": "object",
     "properties": {
       "moonraker_url": {
         "type": "string",
         "title": "Moonraker URL",
-        "description": "Base URL of Moonraker, e.g. http://192.168.1.20:7125"
+        "description": "Base URL of Moonraker, e.g. http://192.168.1.20:7125",
+        "x-i18n": {
+          "de": {
+            "title": "Moonraker-URL",
+            "description": "Basis-URL von Moonraker, z. B. http://192.168.1.20:7125"
+          },
+          "fr": {
+            "title": "URL de Moonraker",
+            "description": "URL de base de Moonraker, p. ex. http://192.168.1.20:7125"
+          }
+        }
       },
       "api_key": {
         "type": "string",
         "title": "Moonraker API Key",
-        "description": "Optional API key for authenticated Moonraker instances"
+        "description": "Optional API key for authenticated Moonraker instances",
+        "x-i18n": {
+          "de": {
+            "title": "Moonraker-API-Schlüssel",
+            "description": "Optionaler API-Schlüssel für Moonraker-Instanzen mit Authentifizierung"
+          },
+          "fr": {
+            "title": "Clé API Moonraker",
+            "description": "Clé API facultative pour les instances Moonraker avec authentification"
+          }
+        }
       },
       "mode": {
         "type": "string",
         "title": "Assignment Mode",
         "description": "toolhead_only sets the active spool in Moonraker. tray_macros additionally runs tray macros per slot.",
-        "enum": ["toolhead_only", "tray_macros"],
-        "default": "toolhead_only"
+        "enum": [
+          "toolhead_only",
+          "tray_macros"
+        ],
+        "default": "toolhead_only",
+        "x-i18n": {
+          "de": {
+            "title": "Zuweisungsmodus",
+            "description": "toolhead_only setzt die aktive Spule in Moonraker. tray_macros führt zusätzlich je Slot Tray-Makros aus."
+          },
+          "fr": {
+            "title": "Mode d’attribution",
+            "description": "toolhead_only définit la bobine active dans Moonraker. tray_macros exécute en plus des macros de tray pour chaque emplacement."
+          }
+        }
       },
       "request_timeout_seconds": {
         "type": "integer",
         "title": "Request Timeout (seconds)",
         "default": 10,
         "minimum": 1,
-        "maximum": 120
+        "maximum": 120,
+        "x-i18n": {
+          "de": {
+            "title": "Anfrage-Timeout (Sekunden)"
+          },
+          "fr": {
+            "title": "Délai d’expiration des requêtes (secondes)"
+          }
+        }
       },
       "auto_assign_confirm": {
         "type": "string",
@@ -45,7 +88,17 @@
           "immediate",
           "off"
         ],
-        "default": "sensor"
+        "default": "sensor",
+        "x-i18n": {
+          "de": {
+            "title": "Bestätigung der automatischen Zuweisung",
+            "description": "Legt fest, wie eine ausstehende automatische Zuweisung bestätigt wird. sensor wartet, bis Filament erkannt wird (Werkzeugkopf-Sensor oder ein AMS-/MMU-Slot-Sensor, der zugleich den Slot erkennt). immediate weist sofort zu. off deaktiviert die ausstehende automatische Zuweisung."
+          },
+          "fr": {
+            "title": "Confirmation de l’attribution automatique",
+            "description": "Définit comment une attribution automatique en attente est confirmée. sensor attend l’apparition du filament (capteur de la tête d’impression, ou capteur d’emplacement AMS/MMU qui identifie aussi l’emplacement). immediate attribue aussitôt. off désactive l’attribution automatique en attente."
+          }
+        }
       },
       "sensor_timeout_seconds": {
         "type": "integer",
@@ -53,7 +106,17 @@
         "description": "How long a pending auto-assign waits for confirmation before it is dropped. Acts as a floor: a caller asking for longer gets longer.",
         "default": 300,
         "minimum": 10,
-        "maximum": 3600
+        "maximum": 3600,
+        "x-i18n": {
+          "de": {
+            "title": "Bestätigungs-Timeout (Sekunden)",
+            "description": "Wie lange eine ausstehende automatische Zuweisung auf Bestätigung wartet, bevor sie verworfen wird. Dient als Untergrenze: Wer eine längere Dauer anfordert, erhält diese."
+          },
+          "fr": {
+            "title": "Délai de confirmation (secondes)",
+            "description": "Durée pendant laquelle une attribution automatique en attente attend sa confirmation avant d’être abandonnée. Sert de minimum : une demande plus longue obtient la durée demandée."
+          }
+        }
       },
       "slot_sensor_object": {
         "type": [
@@ -65,18 +128,48 @@
         "description": "Klipper object holding per-slot filament presence, or a list of objects when there is one per slot. Give full object names; wildcards are not expanded. Names are matched case-insensitively. Left empty it is autodetected: multi_color_controller (QIDI BOX), mmu (Happy Hare), or one AFC_stepper <lane> object per lane (AFC).",
         "items": {
           "type": "string"
+        },
+        "x-i18n": {
+          "de": {
+            "title": "Slot-Sensor-Objekt(e)",
+            "description": "Klipper-Objekt mit der Filament-Anwesenheit je Slot, oder eine Liste von Objekten, wenn es pro Slot eines gibt. Geben Sie vollständige Objektnamen an; Platzhalter werden nicht aufgelöst. Namen werden ohne Beachtung der Groß-/Kleinschreibung verglichen. Bleibt das Feld leer, wird automatisch erkannt: multi_color_controller (QIDI BOX), mmu (Happy Hare) oder je Lane ein AFC_stepper-<lane>-Objekt (AFC)."
+          },
+          "fr": {
+            "title": "Objet(s) de capteur d’emplacement",
+            "description": "Objet Klipper contenant la présence de filament par emplacement, ou une liste d’objets lorsqu’il y en a un par emplacement. Indiquez les noms d’objet complets ; les caractères génériques ne sont pas développés. Les noms sont comparés sans tenir compte de la casse. Si le champ reste vide, la détection est automatique : multi_color_controller (QIDI BOX), mmu (Happy Hare) ou un objet AFC_stepper <lane> par lane (AFC)."
+          }
         }
       },
       "slot_sensor_states_path": {
         "type": "string",
         "title": "Slot Sensor Path",
-        "description": "Dotted path to the presence data inside the object, e.g. slots.states or gate_status. Required whenever slot_sensor_object is set by hand: autodetection fills in the object and the path together, or neither. Leave both empty to autodetect."
+        "description": "Dotted path to the presence data inside the object, e.g. slots.states or gate_status. Required whenever slot_sensor_object is set by hand: autodetection fills in the object and the path together, or neither. Leave both empty to autodetect.",
+        "x-i18n": {
+          "de": {
+            "title": "Slot-Sensor-Pfad",
+            "description": "Punktgetrennter Pfad zu den Anwesenheitsdaten im Objekt, z. B. slots.states oder gate_status. Erforderlich, sobald slot_sensor_object von Hand gesetzt wird: Die Erkennung füllt Objekt und Pfad gemeinsam aus, oder keines von beiden. Lassen Sie beide leer, um automatisch zu erkennen."
+          },
+          "fr": {
+            "title": "Chemin du capteur d’emplacement",
+            "description": "Chemin séparé par des points vers les données de présence dans l’objet, p. ex. slots.states ou gate_status. Obligatoire dès que slot_sensor_object est défini manuellement : la détection renseigne l’objet et le chemin ensemble, ou aucun des deux. Laissez les deux vides pour la détection automatique."
+          }
+        }
       },
       "slot_sensor_per_slot": {
         "type": "boolean",
         "title": "One Sensor Object Per Slot",
         "description": "Set when slot_sensor_object lists one object per slot (AFC) rather than a single object mapping all of them (QIDI, Happy Hare). Autodetection sets this itself.",
-        "default": false
+        "default": false,
+        "x-i18n": {
+          "de": {
+            "title": "Ein Sensor-Objekt pro Slot",
+            "description": "Aktivieren, wenn slot_sensor_object ein Objekt pro Slot auflistet (AFC) statt eines einzelnen Objekts für alle Slots (QIDI, Happy Hare). Die Erkennung setzt dies selbst."
+          },
+          "fr": {
+            "title": "Un objet de capteur par emplacement",
+            "description": "À activer lorsque slot_sensor_object liste un objet par emplacement (AFC) plutôt qu’un seul objet pour tous les emplacements (QIDI, Happy Hare). La détection le définit elle-même."
+          }
+        }
       },
       "slot_targets": {
         "type": "array",
@@ -111,20 +204,45 @@
               "default": "FFFFFF"
             }
           },
-          "required": ["slot_index", "slot_name"]
+          "required": [
+            "slot_index",
+            "slot_name"
+          ]
         },
-        "default": []
+        "default": [],
+        "x-i18n": {
+          "de": {
+            "title": "Tray-Ziele",
+            "description": "Optionale Tray-Ziel-Definitionen für die Oberfläche und den Modus tray_macros"
+          },
+          "fr": {
+            "title": "Cibles de tray",
+            "description": "Définitions facultatives de cibles de tray pour l’interface et le mode tray_macros"
+          }
+        }
       },
       "slot_count": {
         "type": "integer",
         "title": "Virtual Slot Count",
-        "description": "If no slot_targets are configured, this many virtual slots are shown",
+        "description": "Number of tray slots for an AMS whose slots cannot be counted automatically (e.g. QIDI BOX, or a manually set slot sensor object). Ignored for printers without an AMS; toolheads are detected from the extruder objects.",
         "default": 4,
         "minimum": 1,
-        "maximum": 32
+        "maximum": 32,
+        "x-i18n": {
+          "de": {
+            "title": "Anzahl virtueller Slots",
+            "description": "Anzahl der Tray-Slots für ein AMS, dessen Slots nicht automatisch gezählt werden können (z. B. QIDI BOX oder ein von Hand eingetragenes Slot-Sensor-Objekt). Bei Druckern ohne AMS wird der Wert ignoriert; Toolheads werden über die Extruder-Objekte erkannt."
+          },
+          "fr": {
+            "title": "Nombre d’emplacements virtuels",
+            "description": "Nombre d’emplacements de tray pour un AMS dont les emplacements ne peuvent pas être comptés automatiquement (p. ex. QIDI BOX ou un objet de capteur d’emplacement saisi manuellement). Ignoré pour les imprimantes sans AMS ; les têtes d’outil sont détectées via les objets extruder."
+          }
+        }
       }
     },
-    "required": ["moonraker_url"]
+    "required": [
+      "moonraker_url"
+    ]
   },
   "capabilities": {
     "has_slots": true,
