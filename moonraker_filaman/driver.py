@@ -198,6 +198,7 @@ class Driver(BaseDriver):
         self._slot_sensor_release_when: dict[str, Any] = {}
         self._slot_sensor_health_obj: dict[str, Any] | None = None
         self._printer_state: str | None = None
+        self._active_extruder: str | None = None
         # True when slot_sensor_object lists one object PER SLOT
         # (AFC), False when a single object holds a map of all of them
         # (QIDI, Happy Hare). Autodetection sets it; configuring the
@@ -1835,6 +1836,7 @@ class Driver(BaseDriver):
         while self._running:
             try:
                 await self.refresh_status()
+                await self._poll_active_extruder()
                 await self._poll_slot_sensor()
 
                 if not self._slot_targets:
@@ -1846,6 +1848,44 @@ class Driver(BaseDriver):
                 self._connected = False
                 self._last_error = str(exc)
             await asyncio.sleep(self._status_poll_interval)
+
+    async def _poll_active_extruder(self) -> None:
+        """Cache the extruder Klipper reports as active (toolhead.extruder)."""
+        try:
+            payload = await self._request(
+                "GET", "/printer/objects/query?toolhead=extruder&print_stats=state"
+            )
+            status = self._unwrap_result(payload).get("status")
+            if not isinstance(status, dict):
+                raise ValueError("no status object")
+            extruder = (status.get("toolhead") or {}).get("extruder")
+            self._active_extruder = (
+                str(extruder) if isinstance(extruder, str) and extruder else None
+            )
+            state = (status.get("print_stats") or {}).get("state")
+            if isinstance(state, str):
+                self._printer_state = state
+        except Exception as exc:
+            logger.debug(
+                "Active extruder query failed for printer %s: %s", self.printer_id, exc
+            )
+            self._active_extruder = None
+
+    def _active_toolhead_index(self) -> int | None:
+        if not self._active_extruder:
+            return None
+        for slot in self._slots:
+            if self._slot_extruder(slot) == self._active_extruder:
+                return self._slot_to_ids(str(slot.get("slot_index", "0-0")))[1]
+        return None
+
+    async def get_display_state(self) -> dict[str, Any] | None:
+        """Cached values only; called on every Display API poll."""
+        return {
+            "connected": self._connected,
+            "state": self._printer_state,
+            "active_toolhead": self._active_toolhead_index(),
+        }
 
     async def refresh_status(self) -> dict[str, Any]:
         payload = await self._request("GET", "/server/filaman/status")
@@ -2145,6 +2185,7 @@ class Driver(BaseDriver):
             "printer_id": self.printer_id,
             "running": self._running,
             "connected": self._connected,
+            "active_extruder": self._active_extruder,
             "moonraker_url": self._moonraker_url,
             "mode": self._mode,
             "active_spool_id": self._active_spool_id,

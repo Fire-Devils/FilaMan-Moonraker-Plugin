@@ -10,6 +10,7 @@ Driver plugin for FilaMan that forwards spool assignments to Moonraker's
 - Auto-discover tray/AMS slots when Moonraker exposes AFC/MMU data
 - If Moonraker exposes no tray data, no tray slots are created
 - Provide slot state in driver health for the existing spool assignment UI
+- Report the active toolhead to FilaMan; from the matching FilaMan version the Slot View highlights it
 - Optional macro execution per slot (`tray_macros` mode)
 - Supports `assign_pending_spool()` for FilaMan auto-assign flows
 
