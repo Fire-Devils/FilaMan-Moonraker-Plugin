@@ -1992,6 +1992,8 @@ class Driver(BaseDriver):
         filament_data: dict,
         slot_index: str | None = None,
         timeout_seconds: int | None = None,
+        *,
+        claim: Callable[[], bool] | None = None,
     ) -> None:
         if self._auto_assign_confirm == "off":
             logger.info(
@@ -2028,6 +2030,9 @@ class Driver(BaseDriver):
             "slot_index": slot_index,
             "started_at": _now_iso(),
             "filament_was_present": filament_was_present,
+            # Shared with every other printer armed by the same weigh; the first
+            # confirmation that calls it wins the spool. None: no one to share with.
+            "claim": claim,
         }
 
         if self._auto_assign_confirm == "immediate":
@@ -2138,6 +2143,19 @@ class Driver(BaseDriver):
         ams_id, tray_id = self._slot_to_ids(slot.get("slot_index", "0-0"))
         filament_data = pending.get("filament_data") or {}
         self._clear_pending()
+        # Taken only once the slot is known: a confirmation that cannot be placed
+        # must not use up the weigh for the printer that could place it.
+        claim = pending.get("claim")
+        if claim is not None and not claim():
+            logger.info(
+                "Pending spool %s was already taken by another printer; not "
+                "assigning it to slot %s-%s (printer %s)",
+                spool_id,
+                ams_id,
+                tray_id,
+                self.printer_id,
+            )
+            return
         try:
             await self.send_filament_to_tray(
                 ams_id, tray_id, filament_data, spool_id=spool_id

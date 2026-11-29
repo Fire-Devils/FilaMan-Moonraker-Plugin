@@ -82,6 +82,10 @@ waits for the printer to confirm where that spool went.
   caller-supplied timeout is honoured when it is *longer*; this value is a floor, because a real
   spool change (heat up, unload, insert) outlasts a device-level auto-assign window.
 
+One weighing arms every printer, across plugins, and the first confirmation wins the spool. An
+`immediate` printer confirms the moment it is armed, so next to other printers it takes the
+weighing before a spool can be inserted there. Use `sensor` when you run more than one printer.
+
 On a printer that has tray slots, a toolhead-sensor edge alone never completes an assignment: a
 toolhead-wide signal cannot say which tray the spool came from, so the pending is kept until a
 slot sensor names one, or until it times out. The timeout is logged at warning level.
