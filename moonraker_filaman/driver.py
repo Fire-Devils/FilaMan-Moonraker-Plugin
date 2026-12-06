@@ -27,6 +27,12 @@ SLOT_LOCATION_OWNER = "moonraker_filaman_plugin"
 # most one of the two could ever match. Compared casefolded everywhere.
 AFC_LANE_PREFIX = "afc_stepper "
 MMU_GATE_PREFIX = "mmu_gate "
+# Standalone/toolchanger AFC exposes one "AFC_lane <name>" object per toolhead
+# (plus "AFC_extruder <name>"). Unlike afc_stepper these are NOT extra trays:
+# each belongs to an existing toolhead slot and is only used to push the
+# assigned spool's colour/material/weight into AFC's own view.
+AFC_STANDALONE_LANE_PREFIX = "AFC_lane "
+AFC_STANDALONE_EXTRUDER_PREFIX = "AFC_extruder "
 
 # Defaults live here so the code and plugin.json's schema cannot drift apart,
 # and so the fallback for an unrecognised auto_assign_confirm follows the default
@@ -129,6 +135,10 @@ class Driver(BaseDriver):
         self._request_timeout = int(config.get("request_timeout_seconds", 10))
         self._slot_targets = self._normalize_slot_targets(config)
         self._slot_count = int(config.get("slot_count", 1))
+        afc_sync = config.get("afc_sync", True)
+        if isinstance(afc_sync, str):
+            afc_sync = afc_sync.strip().lower() not in ("0", "false", "no", "off", "")
+        self._afc_sync = bool(afc_sync)
         confirm = str(
             config.get("auto_assign_confirm", DEFAULT_AUTO_ASSIGN_CONFIRM)
         ).strip().lower()
@@ -900,6 +910,150 @@ class Driver(BaseDriver):
             return True
         return bool(self._slot_sensor_objects) and not self._slot_sensor_autodetected
 
+    def _klipper_extruder_from_name(self, value: Any) -> str | None:
+        """AFC naming convention: 'extruder0' is Klipper's 'extruder', 'extruderN' stays."""
+        match = re.match(r"^extruder(\d*)$", str(value or "").strip())
+        if not match:
+            return None
+        digits = match.group(1)
+        return "extruder" if digits in ("", "0") else f"extruder{digits}"
+
+    async def _discover_afc_lanes(
+        self, objects: list[str], extruder_names: list[str]
+    ) -> dict[str, str]:
+        """Map Klipper extruder name -> AFC lane name for standalone AFC.
+
+        Resolution per lane: AFC_lane status 'extruder' -> that AFC_extruder
+        object's 'extruder_name' (the real Klipper extruder); otherwise the
+        naming convention applied to the status value, then to the lane name.
+        A name that is not a known extruder is ignored. Two lanes claiming the
+        same extruder are ambiguous and neither is mapped.
+        """
+        lane_objs = [
+            name for name in objects
+            if _name_matches(name, AFC_STANDALONE_LANE_PREFIX, True)
+        ]
+        if not lane_objs:
+            return {}
+        ext_objs = {
+            name[len(AFC_STANDALONE_EXTRUDER_PREFIX):]: name
+            for name in objects
+            if _name_matches(name, AFC_STANDALONE_EXTRUDER_PREFIX, True)
+        }
+        query = "&".join(
+            quote(name, safe="") for name in [*lane_objs, *ext_objs.values()]
+        )
+        status: dict[str, Any] = {}
+        try:
+            payload = await self._request("GET", f"/printer/objects/query?{query}")
+            raw = self._unwrap_result(payload).get("status")
+            if isinstance(raw, dict):
+                status = raw
+        except Exception as exc:
+            logger.debug("AFC lane query failed for printer %s: %s", self.printer_id, exc)
+
+        claimed: dict[str, list[str]] = {}
+        for obj in lane_objs:
+            lane = obj[len(AFC_STANDALONE_LANE_PREFIX):].strip()
+            lane_status = status.get(obj)
+            lane_status = lane_status if isinstance(lane_status, dict) else {}
+            afc_ext = str(lane_status.get("extruder") or "").strip()
+            target: str | None = None
+            ext_status = status.get(ext_objs.get(afc_ext, ""))
+            if isinstance(ext_status, dict):
+                real = str(ext_status.get("extruder_name") or "").strip()
+                if real in extruder_names:
+                    target = real
+            if target is None and afc_ext:
+                guess = self._klipper_extruder_from_name(afc_ext)
+                if guess in extruder_names:
+                    target = guess
+            if target is None:
+                guess = self._klipper_extruder_from_name(lane)
+                if guess in extruder_names:
+                    target = guess
+            if target is None:
+                continue
+            claimed.setdefault(target, []).append(lane)
+
+        mapping: dict[str, str] = {}
+        for extruder, lanes in claimed.items():
+            if len(lanes) == 1:
+                mapping[extruder] = lanes[0]
+            else:
+                logger.warning(
+                    "Ambiguous AFC mapping on printer %s: lanes %s all belong to "
+                    "'%s'; not syncing that toolhead to AFC",
+                    self.printer_id,
+                    lanes,
+                    extruder,
+                )
+        return mapping
+
+    async def _with_remaining_weight(
+        self, spool_id: int, filament_data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """filament_data plus the spool's remaining weight, for SET_WEIGHT.
+
+        The backend's filament payload carries no weight, so read it from the
+        spool. Any failure just leaves the weight out.
+        """
+        if filament_data.get("remaining_weight_g") is not None:
+            return filament_data
+        try:
+            async with async_session_maker() as db:
+                spool = await db.get(Spool, spool_id)
+                weight = spool.remaining_weight_g if spool else None
+        except Exception as exc:
+            logger.debug("Could not read remaining weight of spool %s: %s", spool_id, exc)
+            return filament_data
+        if weight is None:
+            return filament_data
+        return {**filament_data, "remaining_weight_g": weight}
+
+    async def _push_afc_filament(
+        self, slot: dict[str, Any] | None, filament_data: dict[str, Any]
+    ) -> None:
+        """Tell AFC about the spool assigned to a toolhead. Never raises.
+
+        Uses SET_COLOR / SET_MATERIAL / SET_WEIGHT (AFC_spool.py), not
+        SET_SPOOL_ID, which would make AFC fetch from Spoolman. AFC has no
+        clean reset command, so unassigning leaves AFC unchanged.
+        """
+        if not self._afc_sync or not slot:
+            return
+        lane = str(slot.get("afc_lane") or "").strip()
+        if not lane:
+            return
+        lines: list[str] = []
+        color = re.sub(r"[^0-9A-Fa-f]", "", str(filament_data.get("color") or ""))[:6]
+        if len(color) == 6:
+            lines.append(f"SET_COLOR LANE={lane} COLOR={color.upper()}")
+        material = re.sub(r"\s+", "_", str(filament_data.get("material_type") or "").strip())
+        if material:
+            lines.append(f"SET_MATERIAL LANE={lane} MATERIAL={material}")
+        raw_weight = filament_data.get("remaining_weight_g")
+        if raw_weight is None:
+            raw_weight = filament_data.get("remaining_weight")
+        if raw_weight is not None and not isinstance(raw_weight, bool):
+            try:
+                lines.append(f"SET_WEIGHT LANE={lane} WEIGHT={int(round(float(raw_weight)))}")
+            except (TypeError, ValueError):
+                pass
+        if not lines:
+            return
+        try:
+            await self._request(
+                "POST", "/printer/gcode/script", {"script": "\n".join(lines)}
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not push spool to AFC lane %s on printer %s: %s",
+                lane,
+                self.printer_id,
+                exc,
+            )
+
     async def _discover_slots(self) -> list[dict[str, Any]]:
         if self._slot_targets:
             return self._build_initial_slots()
@@ -932,6 +1086,12 @@ class Driver(BaseDriver):
                     "spool_id": None,
                 }
             )
+
+        afc_lanes = await self._discover_afc_lanes(objects, extruder_names)
+        for slot in discovered:
+            lane = afc_lanes.get(str(slot.get("toolhead_name")))
+            if lane:
+                slot["afc_lane"] = lane
 
         afc_object_count = len(
             [name for name in objects if _name_matches(name, AFC_LANE_PREFIX, True)]
@@ -1968,6 +2128,10 @@ class Driver(BaseDriver):
             await self._set_moonraker_active_spool(
                 spool_id, extruder=self._slot_extruder(slot)
             )
+            if self._afc_sync and slot.get("afc_lane"):
+                await self._push_afc_filament(
+                    slot, await self._with_remaining_weight(spool_id, filament_data)
+                )
             await self._execute_assign_macro(
                 spool_id=spool_id,
                 ams_id=ams_id,

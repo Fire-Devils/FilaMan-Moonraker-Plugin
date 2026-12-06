@@ -65,6 +65,20 @@ Driver plugin for FilaMan that forwards spool assignments to Moonraker's
 - If no tray-related objects are present, only toolhead slots are shown.
 - `slot_targets` overrides auto-discovery (manual mode).
 
+## Standalone AFC (toolchangers)
+
+Printers running Armored Turtle AFC in standalone/toolchanger mode (e.g. the
+Flashforge Creator 5 Pro with OpenCreator) expose one `AFC_lane <name>` per
+toolhead. These lanes are not extra trays: each is matched to its toolhead via
+the lane's `extruder` field and that `AFC_extruder`'s `extruder_name`
+(`extruder0` → Klipper `extruder`).
+
+With `afc_sync` (default `true`), assigning a spool to such a toolhead also runs
+`SET_COLOR`, `SET_MATERIAL` and `SET_WEIGHT` (remaining weight in grams) for its
+lane, so AFC's own view matches FilaMan. AFC has no reset command, so removing a
+spool leaves the lane unchanged. Lane sync is not available when `slot_targets`
+is set.
+
 ## Auto-assign confirmation
 
 When FilaMan arms a pending spool (e.g. after weighing a tagged spool on the scale), the driver

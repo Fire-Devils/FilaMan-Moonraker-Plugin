@@ -80,6 +80,9 @@ class Fake(Probe):
     async def _discover_tray_count_from_config(self):
         return self._config_trays
 
+    async def _discover_afc_lanes(self, objects, extruder_names):
+        return {}  # covered by test_afc_lanes.py
+
 
 def kinds(slots):
     heads = [s for s in slots if s["slot_kind"] == "toolhead"]
