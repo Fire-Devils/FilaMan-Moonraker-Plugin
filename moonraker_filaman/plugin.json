@@ -100,6 +100,22 @@
           }
         }
       },
+      "afc_sync": {
+        "type": "boolean",
+        "title": "Sync spool to AFC",
+        "description": "With standalone AFC (Armored Turtle), also send colour, material and remaining weight of an assigned spool to the matching AFC lane so AFC's own view stays in sync.",
+        "default": true,
+        "x-i18n": {
+          "de": {
+            "title": "Spule an AFC übertragen",
+            "description": "Bei Standalone-AFC (Armored Turtle) zusätzlich Farbe, Material und Restgewicht einer zugewiesenen Spule an die passende AFC-Lane senden, damit die AFC-Ansicht aktuell bleibt."
+          },
+          "fr": {
+            "title": "Synchroniser la bobine avec AFC",
+            "description": "Avec AFC autonome (Armored Turtle), envoie aussi la couleur, le matériau et le poids restant d’une bobine attribuée à la voie AFC correspondante."
+          }
+        }
+      },
       "sensor_timeout_seconds": {
         "type": "integer",
         "title": "Confirmation Timeout (seconds)",
