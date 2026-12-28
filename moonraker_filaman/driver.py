@@ -669,7 +669,10 @@ class Driver(BaseDriver):
             return
 
         previous = self._slot_sensor_present
-        self._slot_sensor_present = current
+        # Merged, not replaced: a slot that reads unknown for a moment (ACE
+        # "preload" arrives as -1) is missing from `current`, and forgetting its
+        # last value would swallow the insertion or removal edge that follows.
+        self._slot_sensor_present = {**previous, **current}
 
         edges, vacated = self._sensor_edges(previous, current)
 

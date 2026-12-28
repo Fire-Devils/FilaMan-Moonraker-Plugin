@@ -22,6 +22,7 @@ are stable enough to search for.
 import ast
 import asyncio
 import json
+import logging
 import os
 import re
 import sys
@@ -39,6 +40,7 @@ WANTED = {
     "_sensor_key_to_slot_index",
     "_read_slot_sensor",
     "_sensor_edges",
+    "_poll_slot_sensor",
     "_sensor_baseline_from_slots",
     "_release_blockers",
     "_handle_vacated_slots",
@@ -108,6 +110,7 @@ ns: dict[str, Any] = {
     "Any": Any,
     "quote": lambda s, safe="": s,
     "RELEASE_CONFIRM_POLLS": RELEASE_CONFIRM_POLLS,
+    "logger": logging.getLogger("test"),
 }
 exec(f"class Probe:\n{body}\n", ns)
 Probe = ns["Probe"]
@@ -505,6 +508,55 @@ ok = (not probe._released and not probe._pending_release
 failures += not ok
 print(f"[{'ok ' if ok else 'FAIL'}] release: unbound slot only clears present "
       f"({probe._released}, present={probe._slots[0]['present']})")
+
+# ---- unknown readings between polls --------------------------------------
+# A gate reporting -1 for a moment (ACE "preload") must not erase what it read
+# before, and must not count as a reading of its own.
+class PollFake(Fake):
+    def __init__(self, slots=None):
+        super().__init__(["mmu"], "gate_status", False, {}, slots=slots,
+                         printer_state="standby")
+        self._slot_sensor_present = {}
+        self._pending = {"spool_id": 5}
+        self._auto_assign_confirm = "sensor"
+        self._confirmed = []
+
+    async def _complete_pending_assignment(self, slot_index=None):
+        self._confirmed.append(slot_index)
+        self._pending = None
+
+
+def poll(probe, *readings, gate=2):
+    """One poll per reading of `gate`; the others stay empty."""
+    for reading in readings:
+        states = [0, 0, 0, 0]
+        states[gate] = reading
+        probe._status = {"mmu": {"gate_status": states}}
+        asyncio.run(probe._poll_slot_sensor())
+
+
+# (label, readings of gate 2, assigned spool, expected confirmed, expected released)
+UNKNOWN_CASES = [
+    ("0 -> -1 -> 1 confirms", [0, -1, 1], None, ["1-2"], []),
+    ("0 -> several -1 -> 1 confirms", [0, -1, -1, -1, 1], None, ["1-2"], []),
+    ("1 -> -1 -> 0,0,0 releases", [1, -1, 0, 0, 0], 92, [], [("2", "1-2", 92)]),
+    ("-1 alone after occupied", [1, -1, -1, -1, -1], 92, [], []),
+    ("-1 alone after empty", [0, -1, -1, -1, -1], None, [], []),
+    ("-1 is not a release poll", [1, 0, 0, -1, -1], 92, [], []),
+    ("-1 -> 1 without a baseline", [-1, 1], None, [], []),
+    ("1 -> -1 -> 1", [1, -1, 1], 92, [], []),
+]
+
+for label, readings, spool_id, exp_confirmed, exp_released in UNKNOWN_CASES:
+    probe = PollFake(slots=[
+        {"slot_index": "1-2", "slot_kind": "tray", "spool_id": spool_id},
+    ])
+    poll(probe, *readings)
+    ok = probe._confirmed == exp_confirmed and probe._released == exp_released
+    failures += not ok
+    print(f"[{'ok ' if ok else 'FAIL'}] unknown gap: {label} -> "
+          f"confirmed {probe._confirmed}, released {probe._released}"
+          + ("" if ok else f" (expected {exp_confirmed}, {exp_released})"))
 
 print()
 if failures:

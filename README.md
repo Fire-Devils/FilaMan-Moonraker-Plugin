@@ -143,7 +143,8 @@ a spool in, so confirmation-by-insertion will not fire — use `immediate`, or a
 A slot counts as occupied when its value is a `true` boolean or a number **greater than zero**.
 Plain truthiness is deliberately not used: Happy Hare reports `-1` for *unknown*, which would
 otherwise read as occupied. A value in any other shape (a string, say) drops that slot from the
-map entirely rather than reporting it empty, so it can never produce a false insertion.
+map entirely rather than reporting it empty, so it can never produce a false insertion. A slot that
+turns unknown (`-1`) for a while keeps its last known value, so the change that follows is still seen.
 
 Slots are identified by number: the trailing digits of a key (`slot2` → `2`), the position in a
 list, or the position in the object list when there is one object per lane. AFC lanes are commonly
