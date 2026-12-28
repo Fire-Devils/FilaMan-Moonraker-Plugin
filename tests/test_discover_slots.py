@@ -68,11 +68,15 @@ class Fake(Probe):
                  autodetected=False, config_trays=0):
         self.printer_id = 1
         self._slot_targets = {}
+        self._mmu_num_gates = 0
         self._slot_count = slot_count
         self._slot_sensor_objects = sensor_objects or []
         self._slot_sensor_autodetected = autodetected
         self._objects = objects
         self._config_trays = config_trays
+
+    async def _probe_mmu(self):
+        pass  # covered by test_mmu_gate.py
 
     async def _discover_objects(self):
         return self._objects

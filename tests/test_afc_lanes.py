@@ -84,6 +84,7 @@ class Fake(Probe):
     def __init__(self, objects, status=None, afc_sync=True, fail=False):
         self.printer_id = 1
         self._slot_targets = {}
+        self._mmu_num_gates = 0
         self._slot_count = 4
         self._slot_sensor_objects = []
         self._slot_sensor_autodetected = False
@@ -96,6 +97,9 @@ class Fake(Probe):
     @staticmethod
     def _unwrap_result(payload):
         return payload["result"]
+
+    async def _probe_mmu(self):
+        pass  # covered by test_mmu_gate.py
 
     async def _discover_objects(self):
         return self._objects

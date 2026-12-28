@@ -62,8 +62,21 @@ Driver plugin for FilaMan that forwards spool assignments to Moonraker's
 
 - Toolheads are discovered from Moonraker printer objects (`extruder`, `extruder1`, ...).
 - Tray slots are discovered only when Moonraker exposes AFC/MMU objects or config.
+- An MMU that is only visible in status queries (Anycubic ACE Pro with Rinkhals, which leaves
+  `mmu` out of `/printer/objects/list`) is found by querying it; `mmu.num_gates` gives the number
+  of tray slots. Once seen, the trays stay while the unit is switched off or a query fails.
 - If no tray-related objects are present, only toolhead slots are shown.
 - `slot_targets` overrides auto-discovery (manual mode).
+
+### Usage follows the active gate
+
+All gates of an MMU feed one extruder, so with an `mmu` status object the driver sets Moonraker's
+active spool to the spool in the selected gate's tray (no spool for an empty tray). Assigning a
+spool to another tray does not change the active spool. While no gate or the bypass is selected,
+the active spool is left as it is. A spool in a tray is never shown on the toolhead as well.
+
+The gate is polled every 5 s, so filament used between a gate change and the next poll is booked
+to the previous spool. This has not been tested on a real Kobra 3 yet.
 
 ## Standalone AFC (toolchangers)
 
@@ -106,7 +119,8 @@ slot sensor names one, or until it times out. The timeout is logged at warning l
 
 ### Slot presence source
 
-Autodetected from `/printer/objects/list`. Set these only to override it — and if you set the
+Autodetected from `/printer/objects/list`, or `mmu` / `gate_status` when `mmu` only answers
+status queries. Set these only to override it — and if you set the
 object by hand you must set the path too, since detection fills in the pair or neither.
 
 | System | Object | Path | Values |

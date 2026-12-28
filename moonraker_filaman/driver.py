@@ -218,6 +218,17 @@ class Driver(BaseDriver):
         )
         self._lock = asyncio.Lock()
 
+        # Gate count from the `mmu` status object; 0 until an MMU has been seen.
+        # Kept for the driver's lifetime once positive, so a failed query or a
+        # powered-off unit does not remove trays.
+        self._mmu_num_gates = 0
+        # (spool_id, gate) the user put on a toolhead while `gate` was selected;
+        # gate tracking must not clear it until the gate changes.
+        self._toolhead_pin: tuple[int, int] | None = None
+        # Active spool that left its tray under gate tracking. Never mirrored
+        # onto a toolhead, even while clearing it in Moonraker still fails.
+        self._detached_spool_id: int | None = None
+
         self._connected = False
         self._last_error: str | None = None
         self._last_success_at: str | None = None
@@ -488,11 +499,18 @@ class Driver(BaseDriver):
             )
             return
 
-        for preset in SLOT_SENSOR_PRESETS:
+        # Some firmwares (Rinkhals) answer queries for `mmu` without listing
+        # it, so offer it as a second choice once a query has found it.
+        unlisted = ["mmu"] if self._mmu_num_gates > 0 else []
+        for pool, preset in [
+            (pool, preset)
+            for pool in (objects, unlisted)
+            for preset in SLOT_SENSOR_PRESETS
+        ]:
             per_slot = bool(preset["per_slot"])
             found = sorted(
                 name
-                for name in objects
+                for name in pool
                 if _name_matches(name, str(preset["match"]), per_slot)
             )
             if not found:
@@ -811,9 +829,11 @@ class Driver(BaseDriver):
             # instead of resurrecting the filament that just left.
             for field in ("tray_type", "tray_color", "tray_info_idx"):
                 slot[field] = ""
-            # Moonraker's active spool is deliberately left alone: the spool
-            # pulled out of a tray is not necessarily the one in the nozzle,
-            # and clearing it would drop the tracking of whatever is.
+            # Without gate tracking Moonraker's active spool is deliberately
+            # left alone: the spool pulled out of a tray is not necessarily the
+            # one in the nozzle. With it, the active spool is the tray's spool,
+            # and leaving it set would move it onto the toolhead.
+            await self._detach_active_spool(spool_id)
             await self._reconcile_slot_locations(vacated_slot_index=slot_index)
         logger.info(
             "Slot %s stayed empty for %d polls -> released spool %s from %s "
@@ -826,9 +846,126 @@ class Driver(BaseDriver):
         )
         self._emit_slots_update()
 
+    async def _query_mmu(self) -> dict[str, Any] | None:
+        """The `mmu` status object, or None when there is none to be had.
+
+        The second query does not name `mmu`: Rinkhals adds it to every
+        /printer/objects/query response.
+        """
+        for query in ("mmu&print_stats=state", "print_stats=state"):
+            try:
+                payload = await self._request("GET", f"/printer/objects/query?{query}")
+                status = self._unwrap_result(payload).get("status")
+                mmu = status.get("mmu") if isinstance(status, dict) else None
+                if isinstance(mmu, dict) and "num_gates" in mmu:
+                    return mmu
+            except Exception as exc:
+                logger.debug("MMU query failed for printer %s: %s", self.printer_id, exc)
+        return None
+
+    async def _probe_mmu(self) -> None:
+        """Remember the gate count; only a positive answer changes it."""
+        mmu = await self._query_mmu()
+        gates = mmu.get("num_gates") if mmu else None
+        if isinstance(gates, int) and not isinstance(gates, bool) and gates > 0:
+            self._mmu_num_gates = gates
+
+    def _gate_tracking_active(self) -> bool:
+        return self._mmu_num_gates > 0 and any(
+            slot.get("slot_kind") == "tray" for slot in self._slots
+        )
+
+    async def _read_active_gate(self) -> int | None:
+        """0-based active gate, -1 none/unknown, -2 bypass; None if unreadable."""
+        mmu = await self._query_mmu()
+        gate = mmu.get("gate") if mmu else None
+        if isinstance(gate, bool) or not isinstance(gate, int):
+            return None
+        return gate
+
+    async def _detach_active_spool(self, spool_id: int) -> None:
+        """A spool left its tray: stop booking usage to it if it was active.
+
+        Caller must hold self._lock and call this before reconciling locations.
+        """
+        if not self._gate_tracking_active() or spool_id != self._active_spool_id:
+            return
+        self._detached_spool_id = spool_id
+        await self._clear_detached_spool()
+
+    async def _clear_detached_spool(self) -> None:
+        """Set "no spool" while the detached one is active; never raises."""
+        spool_id = self._detached_spool_id
+        if spool_id is None or spool_id != self._active_spool_id:
+            return
+        try:
+            await self._set_moonraker_active_spool(None)
+        except Exception as exc:
+            self._warn_once(
+                "mmu_detach_post",
+                "Could not clear active spool %s on printer %s: %s",
+                spool_id,
+                self.printer_id,
+                exc,
+            )
+            return
+        self._clear_warn_once("mmu_detach_post")
+
+    async def _poll_active_gate(self) -> None:
+        """Keep Moonraker's active spool on the spool in the selected gate.
+
+        All gates feed one extruder, so the component cannot tell them apart.
+        """
+        if not self._gate_tracking_active():
+            return
+        async with self._lock:
+            # Retry first: it must also happen with no gate selected.
+            await self._clear_detached_spool()
+            gate = await self._read_active_gate()
+            if gate is None:
+                return
+            if self._toolhead_pin and self._toolhead_pin[1] != gate:
+                self._toolhead_pin = None
+            if gate < 0:
+                return
+            slot_index = self._sensor_key_to_slot_index(str(gate))
+            slot = self._find_slot(slot_index) if slot_index else None
+            if slot is None:
+                return
+            spool_id = slot.get("spool_id")
+            # Compared with what the component last reported, so a failed POST
+            # or a component restart is corrected on a later poll.
+            if spool_id == self._active_spool_id:
+                return
+            if spool_id is None and self._toolhead_pin == (self._active_spool_id, gate):
+                return
+            try:
+                await self._set_moonraker_active_spool(spool_id)
+            except Exception as exc:
+                self._warn_once(
+                    "mmu_gate_post",
+                    "Could not set active spool %s for gate %s on printer %s: %s",
+                    spool_id,
+                    gate,
+                    self.printer_id,
+                    exc,
+                )
+                return
+            self._clear_warn_once("mmu_gate_post")
+        self._emit_slots_update()
+
     def _apply_extruder_spools(self, extruder_spools: dict[str, Any]) -> bool:
         """Mirror Moonraker's per-extruder spool map onto the toolhead slots."""
         changed = False
+        # The component has moved on, so there is nothing left to hold back.
+        if self._active_spool_id != self._detached_spool_id:
+            self._detached_spool_id = None
+        # A spool in a tray stays in that tray even while it feeds an extruder.
+        in_trays = {
+            slot.get("spool_id")
+            for slot in self._slots
+            if slot.get("slot_kind") == "tray" and slot.get("spool_id") is not None
+        }
         for slot in self._slots:
             extruder = self._slot_extruder(slot)
             if extruder is None or extruder not in extruder_spools:
@@ -839,6 +976,8 @@ class Driver(BaseDriver):
             if raw is not None and not isinstance(raw, bool):
                 with contextlib.suppress(TypeError, ValueError):
                     spool_id = int(raw)
+            if spool_id in in_trays or spool_id == self._detached_spool_id:
+                spool_id = None
 
             if slot.get("spool_id") == spool_id:
                 continue
@@ -1055,6 +1194,8 @@ class Driver(BaseDriver):
             )
 
     async def _discover_slots(self) -> list[dict[str, Any]]:
+        # Before the slot_targets return: gate tracking applies to those too.
+        await self._probe_mmu()
         if self._slot_targets:
             return self._build_initial_slots()
 
@@ -1102,6 +1243,8 @@ class Driver(BaseDriver):
         tray_count = max(afc_object_count, mmu_object_count)
         if tray_count == 0:
             tray_count = await self._discover_tray_count_from_config()
+        if tray_count == 0:
+            tray_count = self._mmu_num_gates
         if tray_count == 0 and self._slot_count > 1 and self._has_uncounted_tray_system(objects):
             # An AMS that exposes neither afc_stepper nor mmu_gate — a QIDI BOX,
             # for one — is invisible to every check above, leaving a multi-slot
@@ -1168,6 +1311,17 @@ class Driver(BaseDriver):
         ]
         self._slots = merged
 
+        # Trays that show up after start-up (MMU powered on later) still have
+        # their assignments stored in the spool locations. emit=False is
+        # start(), which restores them itself.
+        new_trays = any(
+            slot.get("slot_kind") == "tray" and slot.get("slot_index") not in old_map
+            for slot in merged
+        )
+        if emit and new_trays:
+            async with self._lock:
+                await self._restore_slots_from_locations()
+
         if emit and changed:
             self._emit_slots_update()
 
@@ -1230,7 +1384,9 @@ class Driver(BaseDriver):
         spool_id: int | None,
         extruder: str | None = None,
     ) -> None:
-        body: dict[str, Any] = {"spool_id": spool_id}
+        # "No spool" is sent by leaving the key out: the component reads it with
+        # get_int("spool_id", None), which may reject an explicit null.
+        body: dict[str, Any] = {} if spool_id is None else {"spool_id": spool_id}
         if extruder:
             # Without this the component falls back to whichever extruder is
             # currently active in Klipper, so the assignment lands on the wrong
@@ -1946,6 +2102,9 @@ class Driver(BaseDriver):
         # empty slots and overwrite the persisted assignments.
         async with self._lock:
             await self._restore_slots_from_locations()
+        # Again, now that the trays are filled: undo the mirroring of a tray
+        # spool onto its toolhead.
+        self._apply_extruder_spools(initial_extruder_spools)
 
         # Pick a slot-presence source unless one is configured, then seed the
         # baseline so the first real insertion reads as an empty->present edge
@@ -1998,16 +2157,27 @@ class Driver(BaseDriver):
                 await self.refresh_status()
                 await self._poll_active_extruder()
                 await self._poll_slot_sensor()
+                # After the slot sensor, so a just-released tray counts as empty.
+                await self._poll_active_gate()
 
-                if not self._slot_targets:
-                    self._poll_ticks += 1
-                    if self._poll_ticks >= self._discovery_ticks:
-                        self._poll_ticks = 0
-                        await self._refresh_slots(emit=True)
+                self._poll_ticks += 1
+                if self._poll_ticks >= self._discovery_ticks:
+                    self._poll_ticks = 0
+                    await self._rediscover()
             except Exception as exc:
                 self._connected = False
                 self._last_error = str(exc)
             await asyncio.sleep(self._status_poll_interval)
+
+    async def _rediscover(self) -> None:
+        if self._slot_targets:
+            await self._probe_mmu()
+        else:
+            await self._refresh_slots(emit=True)
+        # An MMU first seen after start() still needs its slot sensor.
+        if self._mmu_num_gates > 0 and not self._slot_sensor_objects:
+            await self._autodetect_slot_sensor()
+            self._slot_sensor_present = self._sensor_baseline_from_slots()
 
     async def _poll_active_extruder(self) -> None:
         """Cache the extruder Klipper reports as active (toolhead.extruder)."""
@@ -2119,15 +2289,40 @@ class Driver(BaseDriver):
             if old_slot_for_spool and old_slot_for_spool != slot_index:
                 self._slot_to_filaman_spool.pop(old_slot_for_spool, None)
 
+            is_tray = slot.get("slot_kind") == "tray"
+            tracking = self._gate_tracking_active()
+            gate = await self._read_active_gate() if tracking else None
+            to_active_gate = (
+                gate is not None
+                and gate >= 0
+                and self._sensor_key_to_slot_index(str(gate)) == slot_index
+            )
+            # Replacing the spool of an unselected tray; on the selected one
+            # the POST of the new spool below already takes the old one off.
+            previous_spool_id = slot.get("spool_id")
+            if (
+                is_tray
+                and not to_active_gate
+                and previous_spool_id is not None
+                and previous_spool_id != spool_id
+            ):
+                await self._detach_active_spool(previous_spool_id)
+
             replaced_spool_id = self._slot_to_filaman_spool.get(slot_index)
             if replaced_spool_id is not None and replaced_spool_id != spool_id:
                 self._slot_to_filaman_spool.pop(slot_index, None)
                 await self._restore_spool_location(replaced_spool_id)
 
             await self._cache_original_location(spool_id)
-            await self._set_moonraker_active_spool(
-                spool_id, extruder=self._slot_extruder(slot)
-            )
+            # Under gate tracking only the selected tray may take over usage.
+            if not (tracking and is_tray) or to_active_gate:
+                extruder = self._slot_extruder(slot)
+                await self._set_moonraker_active_spool(spool_id, extruder=extruder)
+                if tracking and not is_tray:
+                    if gate is not None:
+                        self._toolhead_pin = (spool_id, gate)
+                    if extruder == (self._active_extruder or "extruder"):
+                        self._active_spool_id = spool_id
             if self._afc_sync and slot.get("afc_lane"):
                 await self._push_afc_filament(
                     slot, await self._with_remaining_weight(spool_id, filament_data)
@@ -2139,6 +2334,23 @@ class Driver(BaseDriver):
                 slot_index=slot_index,
                 filament_data=filament_data,
             )
+            # A spool moved from or to a tray leaves its old slot, or the tray
+            # ownership rule would undo the new assignment on the next poll.
+            for other in self._slots:
+                if (
+                    other is not slot
+                    and other.get("spool_id") == spool_id
+                    and "tray" in (other.get("slot_kind"), slot.get("slot_kind"))
+                ):
+                    other.update(
+                        spool_id=None,
+                        present=False,
+                        tray_type="",
+                        tray_color="",
+                        tray_info_idx="",
+                    )
+            if spool_id == self._detached_spool_id:
+                self._detached_spool_id = None
             await self._mark_slot(slot_index, filament_data, spool_id=spool_id)
             moved = await self._move_spool_to_slot_location(spool_id, slot_index)
             if moved:
