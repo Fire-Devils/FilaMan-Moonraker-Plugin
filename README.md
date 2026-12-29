@@ -80,7 +80,7 @@ which can report `mmu.gate` as `-1` while printing), `filament_hub.current_filam
 instead.
 
 The gate is polled every 5 s, so filament used between a gate change and the next poll is booked
-to the previous spool. This has not been tested on a real Kobra 3 yet.
+to the previous spool. Confirmed on a Kobra 3 with an ACE (Rinkhals), including a four-colour print.
 
 ## Standalone AFC (toolchangers)
 
