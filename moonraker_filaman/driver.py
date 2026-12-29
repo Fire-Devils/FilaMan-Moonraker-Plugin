@@ -222,6 +222,10 @@ class Driver(BaseDriver):
         # Kept for the driver's lifetime once positive, so a failed query or a
         # powered-off unit does not remove trays.
         self._mmu_num_gates = 0
+        # Rinkhals reports the loaded tray in `filament_hub` while `mmu.gate`
+        # can lose it. Never reset once seen. Without it (Happy Hare) the gate
+        # poll makes no extra query.
+        self._has_filament_hub = False
         # (spool_id, gate) the user put on a toolhead while `gate` was selected;
         # gate tracking must not clear it until the gate changes.
         self._toolhead_pin: tuple[int, int] | None = None
@@ -866,12 +870,30 @@ class Driver(BaseDriver):
                 logger.debug("MMU query failed for printer %s: %s", self.printer_id, exc)
         return None
 
+    async def _query_filament_hub(self) -> Any:
+        """The `filament_hub` status object; raises if the query fails."""
+        payload = await self._request("GET", "/printer/objects/query?filament_hub")
+        status = self._unwrap_result(payload).get("status")
+        return status.get("filament_hub") if isinstance(status, dict) else None
+
     async def _probe_mmu(self) -> None:
-        """Remember the gate count; only a positive answer changes it."""
+        """Remember the gate count and whether there is a `filament_hub`.
+
+        Only a positive answer changes either.
+        """
         mmu = await self._query_mmu()
         gates = mmu.get("num_gates") if mmu else None
         if isinstance(gates, int) and not isinstance(gates, bool) and gates > 0:
             self._mmu_num_gates = gates
+        if self._mmu_num_gates > 0 and not self._has_filament_hub:
+            try:
+                hub = await self._query_filament_hub()
+                if isinstance(hub, dict) and "current_filament" in hub:
+                    self._has_filament_hub = True
+            except Exception as exc:
+                logger.debug(
+                    "filament_hub query failed for printer %s: %s", self.printer_id, exc
+                )
 
     def _gate_tracking_active(self) -> bool:
         return self._mmu_num_gates > 0 and any(
@@ -879,7 +901,28 @@ class Driver(BaseDriver):
         )
 
     async def _read_active_gate(self) -> int | None:
-        """0-based active gate, -1 none/unknown, -2 bypass; None if unreadable."""
+        """0-based active gate, -1 none/unknown, -2 bypass; None if unreadable.
+
+        With a `filament_hub`, its `current_filament` ("<unit>-<slot>", "" for
+        nothing loaded) wins over `mmu.gate`, which is only used when the value
+        has another format.
+        """
+        if self._has_filament_hub:
+            try:
+                hub = await self._query_filament_hub()
+                current = hub["current_filament"]
+            except Exception as exc:
+                # Not mmu.gate: it may be stale.
+                logger.debug(
+                    "filament_hub query failed for printer %s: %s", self.printer_id, exc
+                )
+                return None
+            if current == "":
+                return -1
+            # Four slots per unit, both numbers 0-based.
+            match = re.fullmatch(r"([0-9]+)-([0-3])", str(current))
+            if match:
+                return int(match[1]) * 4 + int(match[2])
         mmu = await self._query_mmu()
         gate = mmu.get("gate") if mmu else None
         if isinstance(gate, bool) or not isinstance(gate, int):

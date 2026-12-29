@@ -75,6 +75,10 @@ active spool to the spool in the selected gate's tray (no spool for an empty tra
 spool to another tray does not change the active spool. While no gate or the bypass is selected,
 the active spool is left as it is. A spool in a tray is never shown on the toolhead as well.
 
+The selected gate is `mmu.gate`. Where the printer also has a `filament_hub` object (Rinkhals,
+which can report `mmu.gate` as `-1` while printing), `filament_hub.current_filament` is used
+instead.
+
 The gate is polled every 5 s, so filament used between a gate change and the next poll is booked
 to the previous spool. This has not been tested on a real Kobra 3 yet.
 

@@ -23,6 +23,8 @@ class FakeMoonraker:
             "gate": -1,
             "gate_status": [1] * num_gates,
         }
+        self.hub = None  # filament_hub.current_filament
+        self.hub_query_fails = False
         self.named_query_fails = False
         self.queries_fail = False
         self.posts_fail = False
@@ -53,6 +55,11 @@ class FakeMoonraker:
             status = {"print_stats": {"state": "standby"}}
             if self.mmu is not None:
                 status["mmu"] = dict(self.mmu)
+            if "filament_hub" in path:
+                if self.hub_query_fails:
+                    raise RuntimeError("query failed")
+                if self.hub is not None:
+                    status["filament_hub"] = {"current_filament": self.hub}
             return {"result": {"status": status}}
         return {"result": {}}
 
@@ -293,6 +300,73 @@ class MmuGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(driver._find_slot("1-0")["spool_id"])
         self.assertEqual(driver._find_slot("0-0")["spool_id"], self.a)
         self.assertEqual(await self.location(self.a), "moonraker_1_0-0")
+
+    async def hub_driver(self, spools):
+        """Driver on a printer with filament_hub; `spools` maps tray to spool."""
+        self.moonraker.hub = ""
+        driver = await self.start()
+        for tray, spool_id in spools.items():
+            await self.assign(driver, tray, spool_id)
+        self.assertEqual(self.moonraker.posts, [])
+        return driver
+
+    async def hub_poll(self, driver, current):
+        self.moonraker.hub = current
+        await self.poll(driver)
+
+    async def test_filament_hub_wins_over_lost_gate(self):
+        driver = await self.hub_driver({3: self.a})
+        await self.hub_poll(driver, "0-3")
+        self.assertEqual(self.moonraker.posts, [self.a])
+
+    async def test_filament_hub_empty_keeps_the_active_spool(self):
+        driver = await self.hub_driver({3: self.a, 2: self.b})
+        await self.hub_poll(driver, "0-3")
+        await self.hub_poll(driver, "")
+        self.assertEqual(self.moonraker.posts, [self.a])
+        await self.hub_poll(driver, "0-2")
+        self.assertEqual(self.moonraker.posts, [self.a, self.b])
+
+    async def test_filament_hub_sets_spool_when_none_is_active(self):
+        driver = await self.hub_driver({0: self.a})
+        await self.hub_poll(driver, "0-0")
+        await driver._release_slot("0", "1-0", self.a)
+        self.assertIsNone(self.moonraker.active)
+        await self.hub_poll(driver, "")
+        await self.assign(driver, 0, self.b)
+        self.assertIsNone(self.moonraker.active)
+        await self.hub_poll(driver, "0-0")
+        self.assertEqual(self.moonraker.active, self.b)
+
+    async def test_filament_hub_wins_over_stale_gate(self):
+        driver = await self.hub_driver({1: self.a, 2: self.b})
+        self.moonraker.mmu["gate"] = 1
+        await self.hub_poll(driver, "0-2")
+        self.assertEqual(self.moonraker.posts, [self.b])
+
+    async def test_filament_hub_query_error_and_unknown_format(self):
+        driver = await self.hub_driver({1: self.a})
+        self.moonraker.mmu["gate"] = 1
+        self.moonraker.hub_query_fails = True
+        await self.hub_poll(driver, "0-1")
+        self.assertEqual(self.moonraker.posts, [])
+        self.moonraker.hub_query_fails = False
+        await self.hub_poll(driver, "tray two")
+        self.assertEqual(self.moonraker.posts, [self.a])
+
+    async def test_filament_hub_unit_and_slot(self):
+        driver = await self.hub_driver({})
+        for current, gate in (("1-0", 4), ("0-3", 3), ("", -1)):
+            self.moonraker.hub = current
+            self.assertEqual(await driver._read_active_gate(), gate)
+
+    async def test_without_filament_hub_no_extra_query_per_poll(self):
+        driver = await self.start()
+        await self.assign(driver, 0, self.a)
+        self.moonraker.queries.clear()
+        await self.poll(driver, 0)
+        self.assertEqual(self.moonraker.posts, [self.a])
+        self.assertEqual([q for q in self.moonraker.queries if "filament_hub" in q], [])
 
 
 if __name__ == "__main__":
